@@ -66,3 +66,19 @@ func (s BatchIfDownstreamThresholdStrategy) BatchSize(_, outQueueLen, _ int) int
 func (s BatchIfDownstreamThresholdStrategy) ShouldFlushEarly(currentBatchLen, outQueueLen, outQueueCap int) bool {
 	return outQueueLen < s.Threshold && outQueueCap-outQueueLen >= currentBatchLen
 }
+
+// BatchIfInQueueBacklogStrategy accumulates a full batch when the stage's own
+// input queue depth reaches Threshold, otherwise processes one item at a time.
+// Use this when the current stage is the bottleneck and needs to amortize
+// batchCost to increase throughput under load.
+type BatchIfInQueueBacklogStrategy struct {
+	MaxSize   int
+	Threshold int
+}
+
+func (s BatchIfInQueueBacklogStrategy) BatchSize(inQueueLen, _, _ int) int {
+	if inQueueLen >= s.Threshold {
+		return s.MaxSize
+	}
+	return 1
+}
