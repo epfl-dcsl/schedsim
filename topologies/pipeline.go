@@ -1,70 +1,114 @@
 package topologies
 
 import (
+	"encoding/json"
 	"fmt"
+	"os"
 
 	"github.com/epfl-dcsl/schedsim/blocks"
 	"github.com/epfl-dcsl/schedsim/engine"
 )
 
-// Pipeline simulates a 3-stage processing pipeline:
-//
-//	Generator → Q1 → P1 → Q2(bounded) → P2 → Q3(bounded) → P3 → AllKeeper
-//
-// Each stage uses PipelineProcessor with the given strategy and costs.
-// Q1 is unbounded (generator never blocks); Q2 and Q3 are bounded by queueCap.
-func Pipeline(lambda, mu, duration float64, genType int,
-	s1, s2, s3 blocks.BatchingStrategy,
-	batchCost, reqFactor float64,
-	queueCap int) {
+// StageConfig holds per-stage configuration for the pipeline topology.
+type StageConfig struct {
+	BatchCost    float64 `json:"batch_cost"`
+	ReqFactor    float64 `json:"req_factor"`
+	Strategy     int     `json:"strategy"`
+	MaxBatchSize int     `json:"max_batch_size"`
+	InQueueCap   int     `json:"in_queue_cap"`
+}
 
+// PipelineConfig holds the full config loaded from a JSON file.
+type PipelineConfig struct {
+	Stages []StageConfig `json:"stages"`
+}
+
+// LoadPipelineConfig reads and parses a JSON config file.
+func LoadPipelineConfig(path string) (PipelineConfig, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return PipelineConfig{}, fmt.Errorf("LoadPipelineConfig: %w", err)
+	}
+	var cfg PipelineConfig
+	if err := json.Unmarshal(data, &cfg); err != nil {
+		return PipelineConfig{}, fmt.Errorf("LoadPipelineConfig: %w", err)
+	}
+	if len(cfg.Stages) == 0 {
+		return PipelineConfig{}, fmt.Errorf("LoadPipelineConfig: at least one stage required")
+	}
+	return cfg, nil
+}
+
+func makeStrategy(sc StageConfig) blocks.BatchingStrategy {
+	switch sc.Strategy {
+	case 0:
+		return blocks.NoBatchStrategy{}
+	case 1:
+		return blocks.AlwaysBatchStrategy{MaxSize: sc.MaxBatchSize}
+	case 2:
+		return blocks.BatchIfDownstreamFullStrategy{MaxSize: sc.MaxBatchSize}
+	default:
+		panic(fmt.Sprintf("makeStrategy: unknown strategy %d", sc.Strategy))
+	}
+}
+
+// Pipeline simulates an N-stage processing pipeline driven by cfg.
+//
+//	Generator → Q[0] → P[0] → Q[1] → P[1] → … → P[n-1] → AllKeeper
+//
+// Q[0] is always unbounded. Subsequent queues are bounded when InQueueCap > 0.
+func Pipeline(lambda, mu, duration float64, genType int, cfg PipelineConfig) {
 	engine.InitSim()
 
 	stats := &blocks.AllKeeper{}
 	stats.SetName("Pipeline E2E Stats")
 	engine.InitStats(stats)
 
-	// Add generator
+	// Generator
 	var g blocks.Generator
-	if genType == 0 {
+	switch genType {
+	case 0:
 		g = blocks.NewMMRandGenerator(lambda, mu)
-	} else if genType == 1 {
+	case 1:
 		g = blocks.NewMDRandGenerator(lambda, 1/mu)
-	} else if genType == 2 {
+	case 2:
 		g = blocks.NewMBRandGenerator(lambda, 1, 10*(1/mu-0.9), 0.9)
-	} else if genType == 3 {
+	case 3:
 		g = blocks.NewMBRandGenerator(lambda, 1, 1000*(1/mu-0.999), 0.999)
+	default:
+		panic(fmt.Sprintf("Pipeline: unknown genType %d", genType))
 	}
 	g.SetCreator(&blocks.SimpleReqCreator{})
 
-	// Queues.
-	q1 := blocks.NewQueue()
-	q2 := blocks.NewBoundedQueue(queueCap)
-	q3 := blocks.NewBoundedQueue(queueCap)
+	n := len(cfg.Stages)
 
-	// Stage 1: reads from Q1, writes to Q2.
-	p1 := blocks.NewPipelineProcessor(batchCost, reqFactor, s1)
-	p1.AddInQueue(q1)
-	p1.AddOutQueue(q2)
-	engine.RegisterActor(p1)
+	// Build queues: one per stage (stage i reads from queues[i]).
+	queues := make([]engine.QueueInterface, n)
+	queues[0] = blocks.NewQueue() // always unbounded
+	for i := 1; i < n; i++ {
+		if cfg.Stages[i].InQueueCap > 0 {
+			queues[i] = blocks.NewBoundedQueue(cfg.Stages[i].InQueueCap)
+		} else {
+			queues[i] = blocks.NewQueue()
+		}
+	}
 
-	// Stage 2: reads from Q2, writes to Q3.
-	p2 := blocks.NewPipelineProcessor(batchCost, reqFactor, s2)
-	p2.AddInQueue(q2)
-	p2.AddOutQueue(q3)
-	engine.RegisterActor(p2)
+	// Build and wire processors.
+	for i, sc := range cfg.Stages {
+		p := blocks.NewPipelineProcessor(sc.BatchCost, sc.ReqFactor, makeStrategy(sc))
+		p.AddInQueue(queues[i])
+		if i < n-1 {
+			p.AddOutQueue(queues[i+1])
+		} else {
+			p.SetReqDrain(stats)
+		}
+		engine.RegisterActor(p)
+	}
 
-	// Stage 3: reads from Q3, terminates to stats (no outQueue).
-	p3 := blocks.NewPipelineProcessor(batchCost, reqFactor, s3)
-	p3.AddInQueue(q3)
-	p3.SetReqDrain(stats)
-	engine.RegisterActor(p3)
-
-	// Wire the generator.
-	g.AddOutQueue(q1)
+	// Wire generator.
+	g.AddOutQueue(queues[0])
 	engine.RegisterActor(g)
 
-	fmt.Printf("Pipeline: lambda=%v mu=%v batchCost=%v reqFactor=%v queueCap=%v\n",
-		lambda, mu, batchCost, reqFactor, queueCap)
+	fmt.Printf("Pipeline: lambda=%v mu=%v stages=%d\n", lambda, mu, n)
 	engine.Run(duration)
 }
