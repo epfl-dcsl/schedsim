@@ -47,7 +47,7 @@ func (g *PBGenerator) Run() {
 		i := rand.Intn(g.cpuCount)
 		j := rand.Intn(len(g.sTimes[i]))
 		serviceTime := g.sTimes[i][j]
-		req := g.Creator.NewRequest(float64(serviceTime))
+		req := g.Creator.NewRequest(float64(serviceTime), g.sampleSize())
 		g.WriteOutQueueI(req, i)
 		g.Wait(g.WaitTime.getRand())
 	}

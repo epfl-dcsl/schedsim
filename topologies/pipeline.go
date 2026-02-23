@@ -10,12 +10,15 @@ import (
 )
 
 // StageConfig holds per-stage configuration for the pipeline topology.
+// cost_factor unit: μs/μs (dimensionless slowdown multiplier) when cost_metric=0;
+// μs/byte (inverse bandwidth, e.g. 0.001 ≈ 1 GB/s) when cost_metric=1.
 type StageConfig struct {
 	BatchCost    float64 `json:"batch_cost"`
-	ReqFactor    float64 `json:"req_factor"`
+	CostFactor   float64 `json:"cost_factor"`   // renamed from req_factor
 	Strategy     int     `json:"strategy"`
 	MaxBatchSize int     `json:"max_batch_size"`
 	InQueueCap   int     `json:"in_queue_cap"`
+	CostMetric   int     `json:"cost_metric"` // 0=service_time (default), 1=size (bytes)
 }
 
 // PipelineConfig holds the full config loaded from a JSON file.
@@ -57,28 +60,16 @@ func makeStrategy(sc StageConfig) blocks.BatchingStrategy {
 //	Generator → Q[0] → P[0] → Q[1] → P[1] → … → P[n-1] → AllKeeper
 //
 // Q[0] is always unbounded. Subsequent queues are bounded when InQueueCap > 0.
-func Pipeline(lambda, mu, duration float64, genType int, cfg PipelineConfig) {
+// sizeMu: size distribution rate in bytes⁻¹ (1/sizeMu = mean bytes); 0 = no size sampling.
+// sizeGenType: same values as genType (0=exp, 1=det, 2=bimodal 90-10, 3=bimodal 99.9-0.1).
+func Pipeline(lambda, mu, duration float64, genType int, sizeMu float64, sizeGenType int, cfg PipelineConfig) {
 	engine.InitSim()
 
 	stats := &blocks.AllKeeper{}
 	stats.SetName("Pipeline E2E Stats")
 	engine.InitStats(stats)
 
-	// Generator
-	var g blocks.Generator
-	switch genType {
-	case 0:
-		g = blocks.NewMMRandGenerator(lambda, mu)
-	case 1:
-		g = blocks.NewMDRandGenerator(lambda, 1/mu)
-	case 2:
-		g = blocks.NewMBRandGenerator(lambda, 1, 10*(1/mu-0.9), 0.9)
-	case 3:
-		g = blocks.NewMBRandGenerator(lambda, 1, 1000*(1/mu-0.999), 0.999)
-	default:
-		panic(fmt.Sprintf("Pipeline: unknown genType %d", genType))
-	}
-	g.SetCreator(&blocks.SimpleReqCreator{})
+	g := blocks.NewPipelineGenerator(lambda, mu, genType, sizeMu, sizeGenType)
 
 	n := len(cfg.Stages)
 
@@ -95,7 +86,7 @@ func Pipeline(lambda, mu, duration float64, genType int, cfg PipelineConfig) {
 
 	// Build and wire processors.
 	for i, sc := range cfg.Stages {
-		p := blocks.NewPipelineProcessor(sc.BatchCost, sc.ReqFactor, makeStrategy(sc))
+		p := blocks.NewPipelineProcessor(sc.BatchCost, sc.CostFactor, makeStrategy(sc), sc.CostMetric)
 		p.AddInQueue(queues[i])
 		if i < n-1 {
 			p.AddOutQueue(queues[i+1])

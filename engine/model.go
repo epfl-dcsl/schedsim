@@ -30,6 +30,7 @@ type ActorInterface interface {
 type ReqInterface interface {
 	GetDelay() float64
 	GetServiceTime() float64
+	GetSize() float64 // payload size in bytes; 0 if not set
 	SubServiceTime(t float64)
 }
 

@@ -1,6 +1,7 @@
 package blocks
 
 import (
+	"fmt"
 	"math/rand"
 	"time"
 
@@ -19,10 +20,18 @@ type genericGenerator struct {
 	Creator     ReqCreator
 	ServiceTime randDist
 	WaitTime    randDist
+	SizeDist    randDist // nil = size defaults to 0 (bytes)
 }
 
 func (g *genericGenerator) SetCreator(rc ReqCreator) {
 	g.Creator = rc
+}
+
+func (g *genericGenerator) sampleSize() float64 {
+	if g.SizeDist == nil {
+		return 0
+	}
+	return g.SizeDist.getRand()
 }
 
 type randGenerator struct {
@@ -31,7 +40,7 @@ type randGenerator struct {
 
 func (g *randGenerator) Run() {
 	for {
-		req := g.Creator.NewRequest(g.ServiceTime.getRand())
+		req := g.Creator.NewRequest(g.ServiceTime.getRand(), g.sampleSize())
 		qIdx := rand.Intn(g.GetOutQueueCount())
 		if monitorReq, ok := req.(*MonitorReq); ok {
 			monitorReq.initLength = g.GetAllOutQueueLens()[qIdx]
@@ -47,7 +56,7 @@ type rRGenerator struct {
 
 func (g *rRGenerator) Run() {
 	for count := 0; ; count++ {
-		req := g.Creator.NewRequest(g.ServiceTime.getRand())
+		req := g.Creator.NewRequest(g.ServiceTime.getRand(), g.sampleSize())
 		g.WriteOutQueueI(req, count%g.GetOutQueueCount())
 		g.Wait(g.WaitTime.getRand())
 	}
@@ -184,5 +193,55 @@ func NewMBRandGenerator(waitLambda, peak1, peak2, ratio float64) *MBRandGenerato
 	g := &MBRandGenerator{}
 	g.ServiceTime = newBiDistr(peak1, peak2, ratio)
 	g.WaitTime = newExponDistr(waitLambda)
+	return g
+}
+
+// makeSizeDist builds a size distribution from a genType-style selector and rate parameter.
+// sizeMu is the rate (1/sizeMu = mean bytes).
+// sizeGenType: 0=exponential, 1=deterministic, 2=bimodal 90-10, 3=bimodal 99.9-0.1.
+func makeSizeDist(sizeGenType int, sizeMu float64) randDist {
+	switch sizeGenType {
+	case 0:
+		return newExponDistr(sizeMu)
+	case 1:
+		return newDeterministicDistr(1 / sizeMu)
+	case 2:
+		return newBiDistr(1, 10*(1/sizeMu-0.9), 0.9)
+	case 3:
+		return newBiDistr(1, 1000*(1/sizeMu-0.999), 0.999)
+	default:
+		panic(fmt.Sprintf("makeSizeDist: unknown sizeGenType %d", sizeGenType))
+	}
+}
+
+// NewPipelineGenerator creates a generator for the pipeline topology with both
+// service-time and (optionally) size distributions configured internally.
+// genType selects the service-time distribution (0=MM, 1=MD, 2=MB 90-10, 3=MB 99.9-0.1).
+// sizeMu is the size distribution rate in bytes⁻¹ (0 = no size sampling).
+// sizeGenType selects the size distribution shape (same values as genType).
+func NewPipelineGenerator(lambda, mu float64, genType int, sizeMu float64, sizeGenType int) Generator {
+	rand.Seed(time.Now().UTC().UnixNano())
+
+	g := &randGenerator{}
+	g.WaitTime = newExponDistr(lambda)
+	g.Creator = &SimpleReqCreator{}
+
+	switch genType {
+	case 0:
+		g.ServiceTime = newExponDistr(mu)
+	case 1:
+		g.ServiceTime = newDeterministicDistr(1 / mu)
+	case 2:
+		g.ServiceTime = newBiDistr(1, 10*(1/mu-0.9), 0.9)
+	case 3:
+		g.ServiceTime = newBiDistr(1, 1000*(1/mu-0.999), 0.999)
+	default:
+		panic(fmt.Sprintf("NewPipelineGenerator: unknown genType %d", genType))
+	}
+
+	if sizeMu > 0 {
+		g.SizeDist = makeSizeDist(sizeGenType, sizeMu)
+	}
+
 	return g
 }

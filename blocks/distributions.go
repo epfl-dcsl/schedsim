@@ -51,7 +51,7 @@ func (distr *lGDistr) getRand() float64 {
 	return s
 }
 
-// Bimodel Distribution
+// Bimodal Distribution
 type biDistr struct {
 	v1    float64
 	v2    float64

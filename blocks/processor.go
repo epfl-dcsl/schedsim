@@ -206,16 +206,20 @@ func (p *BoundedProcessor2) Run() {
 
 // PipelineProcessor is a pipeline stage processor that supports configurable
 // batching strategies. Each batch pays a fixed ctxCost (batch_cost) plus
-// reqFactor × Σ(service_times). Writes to its output queue with backpressure.
+// costFactor × Σ(values), where the value per request depends on costMetric:
+//
+//	costMetric=0: value = serviceTime (dimensionless μs/μs slowdown multiplier)
+//	costMetric=1: value = size in bytes (μs/byte inverse-bandwidth coefficient)
 type PipelineProcessor struct {
 	genericProcessor
-	reqFactor float64
-	strategy  BatchingStrategy
+	costFactor float64
+	strategy   BatchingStrategy
+	costMetric int // 0=service_time (default), 1=size (bytes)
 }
 
 // NewPipelineProcessor creates a PipelineProcessor with the given costs and strategy.
-func NewPipelineProcessor(batchCost, reqFactor float64, strategy BatchingStrategy) *PipelineProcessor {
-	p := &PipelineProcessor{reqFactor: reqFactor, strategy: strategy}
+func NewPipelineProcessor(batchCost, costFactor float64, strategy BatchingStrategy, costMetric int) *PipelineProcessor {
+	p := &PipelineProcessor{costFactor: costFactor, strategy: strategy, costMetric: costMetric}
 	p.ctxCost = batchCost
 	return p
 }
@@ -266,7 +270,13 @@ func (p *PipelineProcessor) Run() {
 		// Step 4: compute processing cost.
 		cost := p.ctxCost
 		for _, r := range batch {
-			cost += p.reqFactor * r.GetServiceTime()
+			var v float64
+			if p.costMetric == 1 {
+				v = r.GetSize()
+			} else {
+				v = r.GetServiceTime()
+			}
+			cost += p.costFactor * v
 		}
 
 		// Step 5: simulate processing time.
