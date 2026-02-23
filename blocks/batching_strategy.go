@@ -46,3 +46,23 @@ func (s BatchIfDownstreamFullStrategy) BatchSize(_, outQueueLen, outQueueCap int
 func (s BatchIfDownstreamFullStrategy) ShouldFlushEarly(currentBatchLen, outQueueLen, outQueueCap int) bool {
 	return outQueueCap-outQueueLen >= currentBatchLen
 }
+
+// BatchIfDownstreamThresholdStrategy accumulates a full batch when the
+// downstream queue depth reaches Threshold, otherwise processes one item at a time.
+// Implements EarlyFlushable: flushes the partial batch when the queue drops back
+// below Threshold and has room for the entire current batch.
+type BatchIfDownstreamThresholdStrategy struct {
+	MaxSize   int
+	Threshold int
+}
+
+func (s BatchIfDownstreamThresholdStrategy) BatchSize(_, outQueueLen, _ int) int {
+	if outQueueLen >= s.Threshold {
+		return s.MaxSize
+	}
+	return 1
+}
+
+func (s BatchIfDownstreamThresholdStrategy) ShouldFlushEarly(currentBatchLen, outQueueLen, outQueueCap int) bool {
+	return outQueueLen < s.Threshold && outQueueCap-outQueueLen >= currentBatchLen
+}

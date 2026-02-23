@@ -19,6 +19,7 @@ type StageConfig struct {
 	MaxBatchSize int     `json:"max_batch_size"`
 	InQueueCap   int     `json:"in_queue_cap"`
 	CostMetric   int     `json:"cost_metric"` // 0=service_time (default), 1=size (bytes)
+	Threshold    int     `json:"threshold"`   // used by strategy 3; omit for other strategies
 }
 
 // PipelineConfig holds the full config loaded from a JSON file.
@@ -50,6 +51,8 @@ func makeStrategy(sc StageConfig) blocks.BatchingStrategy {
 		return blocks.AlwaysBatchStrategy{MaxSize: sc.MaxBatchSize}
 	case 2:
 		return blocks.BatchIfDownstreamFullStrategy{MaxSize: sc.MaxBatchSize}
+	case 3:
+		return blocks.BatchIfDownstreamThresholdStrategy{MaxSize: sc.MaxBatchSize, Threshold: sc.Threshold}
 	default:
 		panic(fmt.Sprintf("makeStrategy: unknown strategy %d", sc.Strategy))
 	}
