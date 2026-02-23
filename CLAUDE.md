@@ -34,8 +34,8 @@ JSON config format (see `sample.json`):
 ```
 
 Stage fields:
-- `strategy`: 0=no batch, 1=always batch, 2=batch-if-downstream-full
-- `max_batch_size`: target batch size for strategies 1 and 2
+- `strategy`: 0=no batch, 1=always batch, 2=batch-if-downstream-full, 3=threshold, 4=input-backlog, 5=opportunistic
+- `max_batch_size`: target batch size for strategies 1, 2, 4, and 5
 - `in_queue_cap`: bounded input queue capacity (0 = unbounded); first stage is always unbounded
 - `batch_cost`: fixed overhead per batch invocation
 - `cost_factor`: per-request cost multiplier (`req_factor` renamed). Unit depends on `cost_metric`:

@@ -55,6 +55,8 @@ func makeStrategy(sc StageConfig) blocks.BatchingStrategy {
 		return blocks.BatchIfDownstreamThresholdStrategy{MaxSize: sc.MaxBatchSize, Threshold: sc.Threshold}
 	case 4:
 		return blocks.BatchIfInQueueBacklogStrategy{MaxSize: sc.MaxBatchSize, Threshold: sc.Threshold}
+	case 5:
+		return blocks.OpportunisticBatchStrategy{MaxSize: sc.MaxBatchSize}
 	default:
 		panic(fmt.Sprintf("makeStrategy: unknown strategy %d", sc.Strategy))
 	}

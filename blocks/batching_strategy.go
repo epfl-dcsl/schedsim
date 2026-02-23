@@ -82,3 +82,16 @@ func (s BatchIfInQueueBacklogStrategy) BatchSize(inQueueLen, _, _ int) int {
 	}
 	return 1
 }
+
+// OpportunisticBatchStrategy always batches whatever is currently in the
+// input queue, up to MaxSize. Never waits for more items to arrive.
+type OpportunisticBatchStrategy struct {
+	MaxSize int
+}
+
+func (s OpportunisticBatchStrategy) BatchSize(inQueueLen, _, _ int) int {
+	if inQueueLen > s.MaxSize {
+		return s.MaxSize
+	}
+	return inQueueLen
+}
