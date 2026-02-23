@@ -46,7 +46,7 @@ func main() {
 			panic(fmt.Sprintf("Unknown strategy: %v", *strategy))
 		}
 		fmt.Printf("Strategy: %v (maxBatchSize=%v)\n", *strategy, *maxBatchSize)
-		topologies.Pipeline(*lambda, *mu, *duration, strat, strat, strat,
+		topologies.Pipeline(*lambda, *mu, *duration, *genType, strat, strat, strat,
 			*batchCost, *reqFactor, *queueCap)
 	} else {
 		panic("Unknown topology")

@@ -13,7 +13,7 @@ import (
 //
 // Each stage uses PipelineProcessor with the given strategy and costs.
 // Q1 is unbounded (generator never blocks); Q2 and Q3 are bounded by queueCap.
-func Pipeline(lambda, mu, duration float64,
+func Pipeline(lambda, mu, duration float64, genType int,
 	s1, s2, s3 blocks.BatchingStrategy,
 	batchCost, reqFactor float64,
 	queueCap int) {
@@ -24,8 +24,17 @@ func Pipeline(lambda, mu, duration float64,
 	stats.SetName("Pipeline E2E Stats")
 	engine.InitStats(stats)
 
-	// Generator: Poisson arrivals, exponential service times.
-	g := blocks.NewMMRandGenerator(lambda, mu)
+	// Add generator
+	var g blocks.Generator
+	if genType == 0 {
+		g = blocks.NewMMRandGenerator(lambda, mu)
+	} else if genType == 1 {
+		g = blocks.NewMDRandGenerator(lambda, 1/mu)
+	} else if genType == 2 {
+		g = blocks.NewMBRandGenerator(lambda, 1, 10*(1/mu-0.9), 0.9)
+	} else if genType == 3 {
+		g = blocks.NewMBRandGenerator(lambda, 1, 1000*(1/mu-0.999), 0.999)
+	}
 	g.SetCreator(&blocks.SimpleReqCreator{})
 
 	// Queues.
