@@ -5,6 +5,14 @@ import (
 	"container/list"
 )
 
+// BoundedQueueInterface is optionally implemented by queues with a fixed capacity.
+// The model uses this to manage actors blocked waiting for space.
+type BoundedQueueInterface interface {
+	QueueInterface
+	IsFull() bool
+	Cap() int
+}
+
 var mdl *model
 
 // ActorInterface is the main interface to be used in main package.
@@ -107,12 +115,51 @@ func (le *linkedEvent) getChannel() chan int {
 	return le.blockEvent.wakeUpCh
 }
 
+// writeBlockEvent is sent by an actor blocked waiting for space in a full output queue.
+type writeBlockEvent struct {
+	wakeUpCh chan int
+	queues   []QueueInterface
+	replicas []listElPair
+}
+
+func (be *writeBlockEvent) getChannel() chan int        { return be.wakeUpCh }
+func (be *writeBlockEvent) getQueues() []QueueInterface { return be.queues }
+func (be *writeBlockEvent) deactivateReplicas() {
+	for _, pair := range be.replicas {
+		pair.l.Remove(pair.el)
+	}
+}
+func (be *writeBlockEvent) addReplica(pair listElPair) {
+	be.replicas = append(be.replicas, pair)
+}
+
+// dualBlockEvent blocks until EITHER inQueues has an item OR outQueues has space.
+// Registered in both blockedInQueues (read side) and blockedOnFull (write side).
+type dualBlockEvent struct {
+	wakeUpCh  chan int
+	inQueues  []QueueInterface
+	outQueues []QueueInterface
+	replicas  []listElPair
+}
+
+func (de *dualBlockEvent) getChannel() chan int        { return de.wakeUpCh }
+func (de *dualBlockEvent) getQueues() []QueueInterface { return de.inQueues }
+func (de *dualBlockEvent) deactivateReplicas() {
+	for _, pair := range de.replicas {
+		pair.l.Remove(pair.el)
+	}
+}
+func (de *dualBlockEvent) addReplica(pair listElPair) {
+	de.replicas = append(de.replicas, pair)
+}
+
 type model struct {
 	time            float64
 	actorCount      int
 	pq              priorityQueue
 	eventChan       chan interface{}
 	blockedInQueues map[QueueInterface]*list.List
+	blockedOnFull   map[QueueInterface]*list.List
 	queues          map[QueueInterface]bool
 	bookkeeping     []Stats
 }
@@ -123,6 +170,7 @@ func newModel() *model {
 	m.pq = make(priorityQueue, 0)
 	m.queues = make(map[QueueInterface]bool)
 	m.blockedInQueues = make(map[QueueInterface]*list.List)
+	m.blockedOnFull = make(map[QueueInterface]*list.List)
 	heap.Init(&m.pq)
 	return m
 }
@@ -144,6 +192,17 @@ func (m *model) registerBlockEvent(e blockEventInterface) {
 	}
 }
 
+// registerOnFull registers e in blockedOnFull for the given queues.
+func (m *model) registerOnFull(e blockEventInterface, queues []QueueInterface) {
+	for _, q := range queues {
+		if _, ok := m.blockedOnFull[q]; !ok {
+			m.blockedOnFull[q] = list.New()
+		}
+		el := m.blockedOnFull[q].PushBack(e)
+		e.addReplica(listElPair{el, m.blockedOnFull[q]})
+	}
+}
+
 func (m *model) getTime() float64 {
 	return m.time
 }
@@ -161,6 +220,15 @@ func (m *model) waitActor() {
 	if linkedE, ok := newEvent.(linkedEvent); ok {
 		heap.Push(&m.pq, &linkedE)
 		m.registerBlockEvent(&linkedE)
+		return
+	}
+	if writeE, ok := newEvent.(writeBlockEvent); ok {
+		m.registerOnFull(&writeE, writeE.queues)
+		return
+	}
+	if dualE, ok := newEvent.(dualBlockEvent); ok {
+		m.registerBlockEvent(&dualE)
+		m.registerOnFull(&dualE, dualE.outQueues)
 		return
 	}
 }
@@ -198,7 +266,24 @@ func (m *model) run(threshold float64) {
 				}
 				be.getChannel() <- 1 // try to unblock
 				m.waitActor()
-				//m.blockedInQueues[q].Remove(e)
+			}
+		}
+
+		// Wake writers blocked on full queues that now have space.
+		for q, writers := range m.blockedOnFull {
+			if writers.Len() == 0 {
+				continue
+			}
+			bq, ok := q.(BoundedQueueInterface)
+			if !ok || bq.IsFull() {
+				continue
+			}
+			for writers.Len() > 0 && !bq.IsFull() {
+				e := writers.Front()
+				be := e.Value.(blockEventInterface)
+				be.deactivateReplicas()
+				be.getChannel() <- 1
+				m.waitActor()
 			}
 		}
 

@@ -41,6 +41,15 @@ func (a *Actor) GetOutQueueLen(idx int) int {
 	return a.outQueues[idx].Len()
 }
 
+// GetOutQueueCap returns the capacity of a given (idx) output queue.
+// Returns 0 if the queue is unbounded.
+func (a *Actor) GetOutQueueCap(idx int) int {
+	if bq, ok := a.outQueues[idx].(BoundedQueueInterface); ok {
+		return bq.Cap()
+	}
+	return 0
+}
+
 // GetAllOutQueueLens returns the length of all output queues
 func (a *Actor) GetAllOutQueueLens() []int {
 	res := make([]int, len(a.outQueues))
@@ -196,6 +205,57 @@ func (a *Actor) ReadInQueuesRandLocalPr() (ReqInterface, int) {
 	a.toModel <- bEvent
 	<-a.wakeUpCh
 	return a.ReadInQueuesRandLocalPr()
+}
+
+// InQueueN blocks until the first input queue has more than n items (Len > n).
+// InQueueN(0) waits until at least 1 item is available without dequeuing.
+// InQueueN(n-1) waits until at least n items are available.
+func (a *Actor) InQueueN(n int) {
+	for a.inQueues[0].Len() <= n {
+		bEvent := blockEvent{wakeUpCh: a.wakeUpCh, queues: []QueueInterface{a.inQueues[0]}}
+		a.toModel <- bEvent
+		<-a.wakeUpCh
+	}
+}
+
+// WriteOutQueueBlocking writes a ReqInterface to the first output queue,
+// blocking if the queue is a BoundedQueue and currently full.
+func (a *Actor) WriteOutQueueBlocking(el ReqInterface) {
+	if bq, ok := a.outQueues[0].(BoundedQueueInterface); ok && bq.IsFull() {
+		wEvent := writeBlockEvent{wakeUpCh: a.wakeUpCh, queues: []QueueInterface{a.outQueues[0]}}
+		a.toModel <- wEvent
+		<-a.wakeUpCh
+		a.WriteOutQueueBlocking(el)
+		return
+	}
+	a.outQueues[0].Enqueue(el)
+}
+
+// ReadInQueueOrWaitForSpace blocks until EITHER the input queue at inIdx has
+// an item (returns true, item) OR the output queue at outIdx gains space
+// (returns false, nil). Used for opportunistic batch accumulation.
+func (a *Actor) ReadInQueueOrWaitForSpace(inIdx, outIdx int) (bool, ReqInterface) {
+	if a.inQueues[inIdx].Len() > 0 {
+		return true, a.inQueues[inIdx].Dequeue()
+	}
+	outQueue := a.outQueues[outIdx]
+	bq, bounded := outQueue.(BoundedQueueInterface)
+	// If outQueue is unbounded or already has space, just wait for an item.
+	if !bounded || !bq.IsFull() {
+		req := a.ReadInQueue()
+		return true, req
+	}
+	dEvent := dualBlockEvent{
+		wakeUpCh:  a.wakeUpCh,
+		inQueues:  []QueueInterface{a.inQueues[inIdx]},
+		outQueues: []QueueInterface{outQueue},
+	}
+	a.toModel <- dEvent
+	<-a.wakeUpCh
+	if a.inQueues[inIdx].Len() > 0 {
+		return true, a.inQueues[inIdx].Dequeue()
+	}
+	return false, nil
 }
 
 // WriteOutQueue writes a ReqInterface to the first output queue

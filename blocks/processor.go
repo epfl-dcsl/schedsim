@@ -2,7 +2,6 @@ package blocks
 
 import (
 	"container/list"
-	//	"fmt"
 
 	"github.com/epfl-dcsl/schedsim/engine"
 )
@@ -202,5 +201,84 @@ func (p *BoundedProcessor2) Run() {
 		}
 		p.Wait(factor * req.GetServiceTime())
 		p.reqDrain.TerminateReq(req)
+	}
+}
+
+// PipelineProcessor is a pipeline stage processor that supports configurable
+// batching strategies. Each batch pays a fixed ctxCost (batch_cost) plus
+// reqFactor × Σ(service_times). Writes to its output queue with backpressure.
+type PipelineProcessor struct {
+	genericProcessor
+	reqFactor float64
+	strategy  BatchingStrategy
+}
+
+// NewPipelineProcessor creates a PipelineProcessor with the given costs and strategy.
+func NewPipelineProcessor(batchCost, reqFactor float64, strategy BatchingStrategy) *PipelineProcessor {
+	p := &PipelineProcessor{reqFactor: reqFactor, strategy: strategy}
+	p.ctxCost = batchCost
+	return p
+}
+
+// Run is the main processor loop.
+func (p *PipelineProcessor) Run() {
+	ef, isEarlyFlushable := p.strategy.(EarlyFlushable)
+
+	for {
+		// Step 1: wait until at least 1 item is available (peek, no dequeue).
+		p.InQueueN(0)
+
+		// Step 2: decide batch size based on current queue lengths.
+		inLen := p.GetInQueueLen(0)
+		var outLen, outCap int
+		if p.GetOutQueueCount() > 0 {
+			outLen = p.GetOutQueueLen(0)
+			outCap = p.GetOutQueueCap(0)
+		}
+		n := p.strategy.BatchSize(inLen, outLen, outCap)
+
+		// Step 3: collect the batch.
+		var batch []engine.ReqInterface
+
+		if isEarlyFlushable {
+			for {
+				gotItem, req := p.ReadInQueueOrWaitForSpace(0, 0)
+				if gotItem {
+					batch = append(batch, req)
+					if len(batch) == n {
+						break
+					}
+				} else {
+					// Space appeared downstream; flush if there's room for the full batch.
+					if ef.ShouldFlushEarly(len(batch), p.GetOutQueueLen(0), p.GetOutQueueCap(0)) {
+						break
+					}
+				}
+			}
+		} else {
+			// Wait until n items are available, then dequeue all at once.
+			p.InQueueN(n - 1)
+			for i := 0; i < n; i++ {
+				batch = append(batch, p.ReadInQueue())
+			}
+		}
+
+		// Step 4: compute processing cost.
+		cost := p.ctxCost
+		for _, r := range batch {
+			cost += p.reqFactor * r.GetServiceTime()
+		}
+
+		// Step 5: simulate processing time.
+		p.Wait(cost)
+
+		// Step 6: forward each item downstream or terminate.
+		for _, r := range batch {
+			if p.GetOutQueueCount() > 0 {
+				p.WriteOutQueueBlocking(r)
+			} else {
+				p.reqDrain.TerminateReq(r)
+			}
+		}
 	}
 }
