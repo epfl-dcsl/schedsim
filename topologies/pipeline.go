@@ -19,7 +19,11 @@ type StageConfig struct {
 	MaxBatchSize int     `json:"max_batch_size"`
 	InQueueCap   int     `json:"in_queue_cap"`
 	CostMetric   int     `json:"cost_metric"` // 0=service_time (default), 1=size (bytes)
-	Threshold    int     `json:"threshold"`   // used by strategy 3; omit for other strategies
+	Threshold    int     `json:"threshold"`   // used by strategies 3, 4
+	Alpha        float64 `json:"alpha"`       // EWMA smoothing / pressure weight (strategies 6, 8, 10)
+	MaxWait      float64 `json:"max_wait"`    // deadline in μs (strategy 7)
+	DrainWait    float64 `json:"drain_wait"`  // drain timeout in μs (strategy 9)
+	DsWeight     float64 `json:"ds_weight"`   // downstream pressure weight (strategy 10)
 }
 
 // PipelineConfig holds the full config loaded from a JSON file.
@@ -57,6 +61,16 @@ func makeStrategy(sc StageConfig) blocks.BatchingStrategy {
 		return blocks.BatchIfInQueueBacklogStrategy{MaxSize: sc.MaxBatchSize, Threshold: sc.Threshold}
 	case 5:
 		return blocks.OpportunisticBatchStrategy{MaxSize: sc.MaxBatchSize}
+	case 6:
+		return blocks.ProportionalPressureStrategy{MaxSize: sc.MaxBatchSize, Alpha: sc.Alpha}
+	case 7:
+		return blocks.DeadlineBatchStrategy{MaxSize: sc.MaxBatchSize, MaxWait: sc.MaxWait}
+	case 8:
+		return &blocks.EWMAAdaptiveStrategy{MaxSize: sc.MaxBatchSize, Alpha: sc.Alpha, BatchCost: sc.BatchCost}
+	case 9:
+		return blocks.DrainAwareBatchStrategy{MaxSize: sc.MaxBatchSize, DrainWait: sc.DrainWait}
+	case 10:
+		return &blocks.AdaptiveTimedStrategy{MaxSize: sc.MaxBatchSize, Alpha: sc.Alpha, BatchCost: sc.BatchCost, DsWeight: sc.DsWeight}
 	default:
 		panic(fmt.Sprintf("makeStrategy: unknown strategy %d", sc.Strategy))
 	}

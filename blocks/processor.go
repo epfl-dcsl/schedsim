@@ -227,6 +227,7 @@ func NewPipelineProcessor(batchCost, costFactor float64, strategy BatchingStrate
 // Run is the main processor loop.
 func (p *PipelineProcessor) Run() {
 	ef, isEarlyFlushable := p.strategy.(EarlyFlushable)
+	ts, isTimed := p.strategy.(TimedBatchingStrategy)
 
 	for {
 		// Step 1: wait until at least 1 item is available (peek, no dequeue).
@@ -244,7 +245,35 @@ func (p *PipelineProcessor) Run() {
 		// Step 3: collect the batch.
 		var batch []engine.ReqInterface
 
-		if isEarlyFlushable {
+		if isTimed {
+			// Timed accumulation: eagerly drain available items (free — no
+			// waiting), then use a timer to wait for any remaining.
+			for p.GetInQueueLen(0) > 0 && len(batch) < n {
+				batch = append(batch, p.ReadInQueue())
+			}
+			if len(batch) == 0 {
+				batch = append(batch, p.ReadInQueue())
+			}
+			if !ts.ShouldFlushOnItem(len(batch), p.GetInQueueLen(0), outLen, outCap) {
+				batchStart := engine.GetTime()
+				deadline := ts.MaxWaitDuration(p.GetInQueueLen(0), outLen, outCap)
+
+				for !ts.ShouldFlushOnItem(len(batch), p.GetInQueueLen(0), outLen, outCap) {
+					remaining := deadline - (engine.GetTime() - batchStart)
+					if remaining <= 0 {
+						break
+					}
+					timedOut, req := p.WaitInterruptible(remaining)
+					if timedOut {
+						break
+					}
+					if req != nil {
+						batch = append(batch, req)
+					}
+					// (false, nil) = spurious wakeup — loop retries
+				}
+			}
+		} else if isEarlyFlushable {
 			for {
 				gotItem, req := p.ReadInQueueOrWaitForSpace(0, 0)
 				if gotItem {

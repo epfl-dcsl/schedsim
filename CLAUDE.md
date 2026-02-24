@@ -34,14 +34,20 @@ JSON config format (see `sample.json`):
 ```
 
 Stage fields:
-- `strategy`: 0=no batch, 1=always batch, 2=batch-if-downstream-full, 3=threshold, 4=input-backlog, 5=opportunistic
-- `max_batch_size`: target batch size for strategies 1, 2, 4, and 5
+- `strategy`: batching strategy ID:
+  - 0=no batch, 1=always batch, 2=batch-if-downstream-full, 3=threshold, 4=input-backlog, 5=opportunistic
+  - 6=proportional pressure, 7=deadline, 8=EWMA adaptive, 9=drain-aware, 10=adaptive timed
+- `max_batch_size`: target batch size for strategies 1-2, 4-10
 - `in_queue_cap`: bounded input queue capacity (0 = unbounded); first stage is always unbounded
-- `batch_cost`: fixed overhead per batch invocation
+- `batch_cost`: fixed overhead per batch invocation (also used by strategies 8, 10 to compute EWMA target)
 - `cost_factor`: per-request cost multiplier (`req_factor` renamed). Unit depends on `cost_metric`:
   - `cost_metric=0` (default): dimensionless μs/μs — slowdown multiplier on service time
   - `cost_metric=1`: μs/byte — inverse-bandwidth coefficient (e.g. `0.001` ≈ 1 GB/s)
 - `cost_metric`: 0=service_time (default), 1=size in bytes
+- `alpha`: EWMA smoothing factor or pressure weight (strategies 6, 8, 10; default 0)
+- `max_wait`: maximum wait deadline in μs (strategy 7)
+- `drain_wait`: drain timeout in μs (strategy 9)
+- `ds_weight`: downstream pressure weight (strategy 10)
 
 Example: `./schedsim --topo=0 --mu=0.1 --lambda=0.005 --genType=2 --procType=0`
 
@@ -82,10 +88,18 @@ The key abstraction: actors send an event to the model and then block on their `
   - `PSProcessor` — processor sharing (true concurrency)
   - `BoundedProcessor` — drops requests when output queue full
   - `PipelineProcessor` — configurable batching strategy; cost = `batchCost + costFactor × Σ(value)` where value is `serviceTime` (`cost_metric=0`) or `size` in bytes (`cost_metric=1`); writes downstream with backpressure via `WriteOutQueueBlocking`
-- **`batching_strategy.go`**: `BatchingStrategy` interface and implementations:
-  - `NoBatchStrategy` — always batch size 1
-  - `AlwaysBatchStrategy{MaxSize}` — always waits for MaxSize items
-  - `BatchIfDownstreamFullStrategy{MaxSize}` — batches when downstream queue is at capacity; implements `EarlyFlushable` to flush partial batches as soon as there is room downstream
+- **`batching_strategy.go`**: `BatchingStrategy`, `EarlyFlushable`, and `TimedBatchingStrategy` interfaces, plus implementations:
+  - `NoBatchStrategy` (0) — always batch size 1
+  - `AlwaysBatchStrategy` (1) — always waits for MaxSize items
+  - `BatchIfDownstreamFullStrategy` (2) — batches when downstream queue is at capacity; implements `EarlyFlushable`
+  - `BatchIfDownstreamThresholdStrategy` (3) — batches when downstream queue depth reaches threshold; implements `EarlyFlushable`
+  - `BatchIfInQueueBacklogStrategy` (4) — batches when input queue depth reaches threshold
+  - `OpportunisticBatchStrategy` (5) — batches whatever is currently available, up to MaxSize
+  - `ProportionalPressureStrategy` (6) — scales batch size proportionally to combined input+output pressure
+  - `DeadlineBatchStrategy` (7) — waits up to a fixed deadline for items (Nagle's algorithm); implements `TimedBatchingStrategy`
+  - `EWMAAdaptiveStrategy` (8) — tracks arrival rate via EWMA, computes optimal batch size; stateful
+  - `DrainAwareBatchStrategy` (9) — waits a short drain timeout, flushes if no arrivals; implements `TimedBatchingStrategy`
+  - `AdaptiveTimedStrategy` (10) — combines EWMA, timed waiting, and downstream pressure; stateful, implements `TimedBatchingStrategy`
 - **`queue.go`**: `Queue` (unbounded FIFO) and `BoundedQueue` (fixed-capacity FIFO with `IsFull()` and `Cap()`), both implementing `QueueInterface`.
 - **`request.go`**: `Request` base struct plus variants (`StealableReq`, `MonitorReq`, `ColoredReq`) and `ReqCreator` interface.
 - **`req_terminal.go`**: Statistics collectors implementing `RequestDrain`: `AllKeeper` (stores all latencies, prints count/avg/stddev/percentiles), `BookKeeper` (histogram-based), `MonitorKeeper` (tracks queue depths).
@@ -108,6 +122,7 @@ Each topology function: initializes the model, creates stats/generators/queues/p
 
 ### Adding a new batching strategy
 
-1. Add a struct implementing `BatchingStrategy` (and optionally `EarlyFlushable`) in `blocks/batching_strategy.go`.
+1. Add a struct implementing `BatchingStrategy` (and optionally `EarlyFlushable` or `TimedBatchingStrategy`) in `blocks/batching_strategy.go`.
 2. Add a `case` in the `makeStrategy` switch in `topologies/pipeline.go`.
-3. No processor or topology changes needed.
+3. For `TimedBatchingStrategy`: no processor changes needed — `PipelineProcessor.Run()` already handles the timed accumulation loop.
+4. For stateful strategies: return a pointer from `makeStrategy`.
