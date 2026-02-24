@@ -1,0 +1,8 @@
+{
+  "stages": [
+    { "batch_cost": 40.0, "cost_factor": 1.0, "cost_metric": 0,
+      "strategy": 8, "max_batch_size": 64, "in_queue_cap": 0, "alpha": 0.1 },
+    { "batch_cost": 0.0,  "cost_factor": 0.5, "cost_metric": 0,
+      "strategy": 0, "max_batch_size": 1,  "in_queue_cap": 64 }
+  ]
+}
